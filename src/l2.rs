@@ -9,8 +9,7 @@ pub mod pool;
 pub mod proof;
 pub mod rules;
 pub mod state;
-#[cfg(test)]
-pub(crate) mod testkit;
+pub mod testkit;
 
 use sha2::{Digest, Sha256};
 

@@ -641,7 +641,7 @@ impl UtxoState {
 
     /// `unique_outputs` turns on the two rules described at UNIQUE_OUTPUTS_HEIGHT,
     /// and the L2 rules apply from `l2_height`.
-    pub(crate) fn process_block_with(&mut self, block: &Block, height: u64, is_historical: bool, unique_outputs: bool, l2_height: u64) -> Result<UtxoUndoLog, &'static str> {
+    pub fn process_block_with(&mut self, block: &Block, height: u64, is_historical: bool, unique_outputs: bool, l2_height: u64) -> Result<UtxoUndoLog, &'static str> {
         if block.transactions.is_empty() {
             return Err("Consensus Violation: Block contains no transactions.");
         }

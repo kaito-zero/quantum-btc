@@ -95,7 +95,7 @@ pub fn calculate_asert_target(
     }
 
     // 7. Clamp to dynamic ASERT boundaries (16x stricter than static consensus::MAX_TARGET)
-    let max_target = 0x0000_0000_FFFF_FFFFu64; // Dynamic runtime ceiling (Anchor Drift Defense)
+    let max_target = 1u64 << 56; // Dynamic runtime ceiling (Anchor Drift Defense)
     let min_target = 0x0000_0000_0000_0001u64; // Hardest difficulty
     
     let final_target = cmp::min(new_target, max_target as u128) as u64;

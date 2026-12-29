@@ -19,7 +19,7 @@ use crate::transaction::OutPoint;
 pub const ROOT_WINDOW: u64 = 288;
 
 /// Blocks a sequencer has to answer a forced exit before the L2 freezes.
-pub const FORCE_WINDOW: u64 = 2_016;
+pub const FORCE_WINDOW: u64 = 12;
 
 /// Bytes in one page of the claimed-account bitmap.
 pub const PAGE_BYTES: usize = 4_096;

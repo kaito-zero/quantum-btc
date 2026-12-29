@@ -465,7 +465,7 @@ impl Context<'_> {
     }
 }
 
-pub(super) fn plain(value: u64, public_key_hash: [u8; 32]) -> TxOut {
+pub fn plain(value: u64, public_key_hash: [u8; 32]) -> TxOut {
     TxOut { value, public_key_hash, recovery: None }
 }
 

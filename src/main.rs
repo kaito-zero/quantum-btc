@@ -223,8 +223,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     // Hardcoded global DNS seed for initial peer discovery.
-    let seed_host = "seed.qbtc-core.org";
-    let seed_port: u16 = 8000;
+    let seed_host = "127.0.0.1";
+    let seed_port: u16 = 1;
 
     // Asymmetric role detection via hidden configuration file.
     // Only foundational infrastructure nodes (e.g., Vegas Seed) will contain this file.

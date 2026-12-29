@@ -12,7 +12,7 @@ pub const MAX_FUTURE_TIME_SECS: u64 = 3600;
 // Absolute network target ceiling.
 // Preserved for backward compatibility with historical consensus (Block 1938).
 // Dynamic runtime difficulty is strictly bounded by the ASERT engine.
-pub const MAX_TARGET: u64 = 0x0000_00FF_FFFF_FFFF;
+pub const MAX_TARGET: u64 = 1 << 56;
 
 static LAST_PRINTED_HEIGHT: AtomicU64 = AtomicU64::new(0);
 
@@ -27,7 +27,7 @@ impl ConsensusEngine {
         chain_length: u64, 
     ) -> u64 {
         if chain_length <= 1 {
-            return anchor_target; 
+            return MAX_TARGET;
         }
 
         // CORE-V2: Historical consensus override for Block 1938.

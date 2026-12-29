@@ -21,45 +21,45 @@ use crate::crypto::ml_dsa::{generate_deterministic_keypair, sign_message};
 use crate::transaction::{OutPoint, Transaction, TxIn, TxOut, TxWitness};
 use crate::utxo::{UtxoRecord, UtxoState, UtxoUndoLog};
 
-pub(crate) const START: u64 = 1_000;
-pub(crate) const COIN: u64 = 10_000_000;
+pub const START: u64 = 5;
+pub const COIN: u64 = 10_000_000;
 
 #[derive(Clone)]
-pub(crate) struct Key {
-    pub(crate) public: Vec<u8>,
-    pub(crate) secret: Vec<u8>,
-    pub(crate) hash: [u8; 32],
+pub struct Key {
+    pub public: Vec<u8>,
+    pub secret: Vec<u8>,
+    pub hash: [u8; 32],
 }
 
-pub(crate) fn key(seed: u8) -> Key {
+pub fn key(seed: u8) -> Key {
     let (public, secret) = generate_deterministic_keypair(&[seed; 32]);
     Key { hash: Sha256::digest(&public).into(), public, secret }
 }
 
-pub(crate) fn root_of(bytes: u8) -> Root {
+pub fn root_of(bytes: u8) -> Root {
     digest_from_bytes(&[bytes; 32]).unwrap()
 }
 
 /// An L2 transaction before the parts that depend on each other are filled
 /// in: the envelope's hash goes into output 0, and the signatures cover it.
 #[derive(Clone)]
-pub(crate) struct Draft {
-    pub(crate) inputs: Vec<(OutPoint, Option<Key>)>,
+pub struct Draft {
+    pub inputs: Vec<(OutPoint, Option<Key>)>,
     /// Output 0, from the envelope's hash.
-    pub(crate) first: First,
-    pub(crate) rest: Vec<TxOut>,
-    pub(crate) envelope: Envelope,
+    pub first: First,
+    pub rest: Vec<TxOut>,
+    pub envelope: Envelope,
 }
 
 #[derive(Clone)]
-pub(crate) enum First {
+pub enum First {
     Pool { value: u64, root: [u8; 32], batch_no: u64, frozen: bool },
     Ticket { value: u64, ticket: Ticket },
     None,
 }
 
 impl Draft {
-    pub(crate) fn build(&self) -> Transaction {
+    pub fn build(&self) -> Transaction {
         let witness = self.envelope.to_witness();
         let env = envelope_hash(&witness);
         let mut outputs = match &self.first {
@@ -95,36 +95,36 @@ impl Draft {
     }
 }
 
-pub(crate) fn envelope(kind: Kind, log_height: u8, payload: Vec<u8>) -> Envelope {
+pub fn envelope(kind: Kind, log_height: u8, payload: Vec<u8>) -> Envelope {
     Envelope { kind, log_height, payload, data: vec![] }
 }
 
-pub(crate) fn op(tx: &Transaction, vout: u32) -> OutPoint {
+pub fn op(tx: &Transaction, vout: u32) -> OutPoint {
     OutPoint { tx_hash: tx.calculate_id(), vout }
 }
 
-pub(crate) type Ledger = BTreeMap<([u8; 32], u32), (u64, [u8; 32], u64)>;
+pub type Ledger = BTreeMap<([u8; 32], u32), (u64, [u8; 32], u64)>;
 
-pub(crate) struct Chain {
-    pub(crate) state: UtxoState,
-    pub(crate) height: u64,
-    pub(crate) undo: Vec<(UtxoUndoLog, Ledger, super::state::L2State)>,
-    pub(crate) coins: u8,
+pub struct Chain {
+    pub state: UtxoState,
+    pub height: u64,
+    pub undo: Vec<(UtxoUndoLog, Ledger, super::state::L2State)>,
+    pub coins: u8,
 }
 
 impl Chain {
-    pub(crate) fn new() -> Self {
+    pub fn new() -> Self {
         Self { state: UtxoState::new(), height: START - 1, undo: vec![], coins: 0 }
     }
 
-    pub(crate) fn ledger(&self) -> Ledger {
+    pub fn ledger(&self) -> Ledger {
         let all = self.state.unspent_outputs.iter();
         all.map(|(o, r)| ((o.tx_hash, o.vout), (r.output.value, r.output.public_key_hash, r.height)))
             .collect()
     }
 
     /// A spendable output of `k`, from nowhere.
-    pub(crate) fn coin(&mut self, k: &Key) -> OutPoint {
+    pub fn coin(&mut self, k: &Key) -> OutPoint {
         self.coins += 1;
         let op = OutPoint { tx_hash: [self.coins; 32], vout: 7 };
         let record = UtxoRecord { output: plain(COIN, k.hash), height: 1, is_coinbase: false };
@@ -132,7 +132,7 @@ impl Chain {
         op
     }
 
-    pub(crate) fn try_at(&mut self, height: u64, txs: &[Transaction]) -> Result<UtxoUndoLog, &'static str> {
+    pub fn try_at(&mut self, height: u64, txs: &[Transaction]) -> Result<UtxoUndoLog, &'static str> {
         let mut all = vec![Transaction {
             inputs: vec![TxIn { previous_output_hash: [0; 32], vout: height as u32 }],
             outputs: vec![plain(1, [1; 32])],
@@ -144,7 +144,7 @@ impl Chain {
     }
 
     /// The mempool's opinion of a transaction for the block at `height`.
-    pub(crate) fn pooled(&self, height: u64, tx: &Transaction) -> Result<u64, &'static str> {
+    pub fn pooled(&self, height: u64, tx: &Transaction) -> Result<u64, &'static str> {
         if super::is_l2(tx) {
             let full = self.state.validate_l2(tx, height, START, true);
             // The two halves the node runs apart say what the whole does.
@@ -159,11 +159,11 @@ impl Chain {
         }
     }
 
-    pub(crate) fn mine(&mut self, txs: &[Transaction]) {
+    pub fn mine(&mut self, txs: &[Transaction]) {
         self.mine_at(self.height + 1, txs)
     }
 
-    pub(crate) fn mine_at(&mut self, height: u64, txs: &[Transaction]) {
+    pub fn mine_at(&mut self, height: u64, txs: &[Transaction]) {
         let before = (self.ledger(), self.state.l2.clone());
         for tx in txs.iter().filter(|_| height >= START) {
             self.pooled(height, tx).expect("the mempool should take what a block can hold");
@@ -176,12 +176,12 @@ impl Chain {
     }
 
     #[track_caller]
-    pub(crate) fn refused(&mut self, txs: &[Transaction], reason: &str) {
+    pub fn refused(&mut self, txs: &[Transaction], reason: &str) {
         self.refused_at(self.height + 1, txs, reason)
     }
 
     #[track_caller]
-    pub(crate) fn refused_at(&mut self, height: u64, txs: &[Transaction], reason: &str) {
+    pub fn refused_at(&mut self, height: u64, txs: &[Transaction], reason: &str) {
         let before = (self.ledger(), self.state.l2.clone());
         let error = self.try_at(height, txs).err().expect("the block should be refused");
         assert!(error.contains(reason), "expected `{reason}`, got `{error}`");
@@ -196,16 +196,16 @@ impl Chain {
         }
     }
 
-    pub(crate) fn meta(&self) -> &super::state::L2Meta {
+    pub fn meta(&self) -> &super::state::L2Meta {
         self.state.l2.meta.as_ref().unwrap()
     }
 
-    pub(crate) fn pool_value(&self) -> u64 {
+    pub fn pool_value(&self) -> u64 {
         self.state.unspent_outputs[&self.meta().pool].output.value
     }
 }
 
-pub(crate) fn genesis(chain: &mut Chain, operator: &Key) -> Draft {
+pub fn genesis(chain: &mut Chain, operator: &Key) -> Draft {
     let tree = rollup_genesis(&Hasher::new(), 30, operator.hash, root_of(9)).unwrap();
     let payload = [operator.hash, [9; 32]].concat();
     Draft {
@@ -216,7 +216,7 @@ pub(crate) fn genesis(chain: &mut Chain, operator: &Key) -> Draft {
     }
 }
 
-pub(crate) fn deposit(chain: &mut Chain, from: &Key, to: Destination, value: u64, expiry: u64) -> Draft {
+pub fn deposit(chain: &mut Chain, from: &Key, to: Destination, value: u64, expiry: u64) -> Draft {
     let ticket =
         Ticket::Deposit { to, refund_pkh: from.hash, expiry_height: expiry, env: [0; 32] };
     let mut payload = ticket.to_preimage();
@@ -230,7 +230,7 @@ pub(crate) fn deposit(chain: &mut Chain, from: &Key, to: Destination, value: u64
 }
 
 /// The ticket as it went into the chain, with its envelope's hash.
-pub(crate) fn shown(draft: &Draft) -> Ticket {
+pub fn shown(draft: &Draft) -> Ticket {
     let First::Ticket { mut ticket, .. } = draft.first else { panic!("not a ticket") };
     match &mut ticket {
         Ticket::Deposit { env, .. } | Ticket::Force { env, .. } => {
@@ -240,7 +240,7 @@ pub(crate) fn shown(draft: &Draft) -> Ticket {
     ticket
 }
 
-pub(crate) fn force(chain: &mut Chain, tree: &StateTree, index: u32, owner: &Key) -> Draft {
+pub fn force(chain: &mut Chain, tree: &StateTree, index: u32, owner: &Key) -> Draft {
     let (records, log_height, proof) = prove_exits(tree, &[index]);
     let record = records[0].clone();
     let ticket =
@@ -255,7 +255,7 @@ pub(crate) fn force(chain: &mut Chain, tree: &StateTree, index: u32, owner: &Key
     }
 }
 
-pub(crate) fn batch(
+pub fn batch(
     chain: &Chain,
     tickets: &[(&Draft, OutPoint)],
     segments: Vec<Segment>,
@@ -281,13 +281,13 @@ pub(crate) fn batch(
     }
 }
 
-pub(crate) fn payouts(rest: &[TxOut]) -> [u8; 32] {
+pub fn payouts(rest: &[TxOut]) -> [u8; 32] {
     let mut outputs = vec![plain(0, [0; 32])];
     outputs.extend_from_slice(rest);
     payouts_hash(&outputs)
 }
 
-pub(crate) fn refund(ticket: &Draft, at: &OutPoint, value: u64, by: &Key) -> Draft {
+pub fn refund(ticket: &Draft, at: &OutPoint, value: u64, by: &Key) -> Draft {
     Draft {
         inputs: vec![(at.clone(), Some(by.clone()))],
         first: First::None,
@@ -296,14 +296,14 @@ pub(crate) fn refund(ticket: &Draft, at: &OutPoint, value: u64, by: &Key) -> Dra
     }
 }
 
-pub(crate) fn edit(draft: &Draft, change: impl FnOnce(&mut Draft)) -> Transaction {
+pub fn edit(draft: &Draft, change: impl FnOnce(&mut Draft)) -> Transaction {
     let mut draft = draft.clone();
     change(&mut draft);
     draft.build()
 }
 
 /// Change the batch inside a draft, keeping the rest.
-pub(crate) fn edit_batch(draft: &Draft, change: impl FnOnce(&mut Batch)) -> Transaction {
+pub fn edit_batch(draft: &Draft, change: impl FnOnce(&mut Batch)) -> Transaction {
     edit(draft, |d| {
         let mut batch = Batch::from_payload(&d.envelope.payload).unwrap();
         change(&mut batch);
@@ -311,7 +311,7 @@ pub(crate) fn edit_batch(draft: &Draft, change: impl FnOnce(&mut Batch)) -> Tran
     })
 }
 
-pub(crate) fn edit_batch_draft(draft: &Draft, change: impl FnOnce(&mut Batch)) -> Draft {
+pub fn edit_batch_draft(draft: &Draft, change: impl FnOnce(&mut Batch)) -> Draft {
     let mut draft = draft.clone();
     let mut batch = Batch::from_payload(&draft.envelope.payload).unwrap();
     change(&mut batch);
