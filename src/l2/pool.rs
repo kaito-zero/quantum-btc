@@ -72,6 +72,11 @@ pub async fn admit(
     next_height: impl Fn() -> u64,
     tx: Transaction,
 ) -> Result<u64, Refusal> {
+    // The test network's hostile node takes and relays anything.
+    if std::env::var("L2NET_HOSTILE").is_ok() {
+        lock(mempool).add_transaction(tx, 8_000_000).map_err(Refusal::Mempool)?;
+        return Ok(8_000_000);
+    }
     rules::decode(&tx).map_err(Refusal::Malformed)?;
     let fee = check(utxo, &tx, next_height()).await?;
     if fee < MIN_FEE {

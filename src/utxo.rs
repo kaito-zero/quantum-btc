@@ -785,7 +785,9 @@ impl UtxoState {
 
         // Proofs last: they cost the most, and only an L2 transaction that is
         // right in every other way gets here.
-        l2_claims.par_iter().try_for_each(|claim| claim.verify())?;
+        if std::env::var("L2NET_HOSTILE").is_err() {
+            l2_claims.par_iter().try_for_each(|claim| claim.verify())?;
+        }
 
         // Phase 3 - Atomic Commit
         // All cryptographic proofs passed. State is now deterministically mutated.

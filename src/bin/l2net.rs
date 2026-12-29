@@ -21,14 +21,16 @@ const FEE: u64 = 8_000_000;
 
 fn hex(b: &[u8]) -> String { b.iter().map(|x| format!("{x:02x}")).collect() }
 
-struct Node { dir: String, port: u16, child: Option<Child> }
+struct Node { dir: String, port: u16, child: Option<Child>, hostile: bool }
 
 impl Node {
     fn start(&mut self, args: &[&str]) {
         let bin = std::env::var("NODE_BIN").unwrap();
         std::fs::create_dir_all(&self.dir).unwrap();
         let log = std::fs::OpenOptions::new().create(true).append(true).open(format!("{}/out.log", self.dir)).unwrap();
-        let child = Command::new(bin).current_dir(&self.dir)
+        let mut command = Command::new(bin);
+        if self.hostile { command.env("L2NET_HOSTILE", "1"); }
+        let child = command.current_dir(&self.dir)
             .args(["--datadir", "data", "--port", &self.port.to_string()]).args(args)
             .stdin(Stdio::piped()).stdout(log.try_clone().unwrap()).stderr(log).spawn().unwrap();
         self.child = Some(child);
@@ -197,7 +199,7 @@ fn dest(owner: &Key, auth: &[u8; 32]) -> Destination {
 
 fn main() {
     let base = std::env::args().nth(1).unwrap();
-    let nodes = (0..3).map(|i| Node { dir: format!("{base}/n{i}"), port: 18000 + 10 * i, child: None }).collect();
+    let nodes = (0..3).map(|i| Node { dir: format!("{base}/n{i}"), port: 18000 + 10 * i, child: None, hostile: false }).collect();
     let mut shadow = Chain::new();
     shadow.height = 0;
     let g = Block::genesis();
@@ -205,7 +207,11 @@ fn main() {
     let mut net = Net { nodes, shadow, coins: vec![], last: None };
     for n in &mut net.nodes { n.start(&[]); }
     net.connect();
-    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(&mut net)));
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match std::env::args().nth(2).as_deref() {
+        Some("load") => load(&mut net),
+        Some("hostile") => hostile(&mut net),
+        _ => run(&mut net),
+    }));
     for n in net.nodes.iter_mut().filter(|n| n.child.is_some()) { n.stop(true); }
     if r.is_err() { std::process::exit(1); }
     println!("ALL STEPS PASSED");
@@ -399,4 +405,198 @@ fn run(net: &mut Net) {
     assert_eq!(state(&net.nodes[0]), end);
     println!("  final height {}", before + 1);
     let _ = UpdateKind::Deposit;
+}
+
+fn many(net: &mut Net, k: &Key, n: usize, each: u64) {
+    let (coin, value) = net.coin(k);
+    let mut outputs = vec![plain(each, k.hash); n];
+    outputs.push(plain(value - each * n as u64 - FEE, k.hash));
+    let mut tx = Transaction { inputs: vec![], outputs, witnesses: vec![] };
+    tx.inputs.push(quantum_btc::transaction::TxIn { previous_output_hash: coin.tx_hash, vout: coin.vout });
+    let sig = quantum_btc::crypto::ml_dsa::sign_message(&tx.calculate_id(), &k.secret);
+    tx.witnesses.push(quantum_btc::transaction::TxWitness { signature: sig, public_key: k.public.clone() });
+    net.send(0, &tx, "coins to spend");
+    assert_eq!(net.mine(0, k), 1);
+    for v in 0..n as u32 { net.coins.push((k.hash, op(&tx, v), each, 0)); }
+}
+
+/// Batches as large as this machine can prove.
+fn load(net: &mut Net) {
+    const USERS: u32 = 100;
+    const SENT: u32 = 48;
+    let h = Hasher::new();
+    let operator = key(1);
+    let owners: Vec<Key> = (0..USERS as u8).map(|i| key(10 + i)).collect();
+    let signer = Signer::new(&h, Wots::W4, root_of(3), 64);
+    let mut dummy = Chain::new();
+    for i in 0..8 { net.mine(i % 3, &operator); }
+    let mut g = genesis(&mut dummy, &operator);
+    net.fund(&mut g, &operator);
+    net.send(1, &g.build(), "genesis");
+    assert_eq!(net.mine(2, &operator), 1);
+    let left = std::mem::take(&mut net.coins);
+    net.coins = left;
+    many(net, &operator, USERS as usize, 30_000_000);
+    let small: Vec<_> = net.coins.split_off(net.coins.len() - USERS as usize);
+
+    let t = Instant::now();
+    let expiry = net.shadow.height + 200;
+    let mut drafts = Vec::new();
+    for (i, (_, at, value, _)) in small.iter().enumerate() {
+        let auth = if i == 0 { digest_to_bytes(&signer.root()) } else { [7; 32] };
+        let mut d = deposit(&mut dummy, &operator, dest(&owners[i], &auth), 20_000_000, expiry);
+        d.inputs = vec![(at.clone(), Some(operator.clone()))];
+        d.rest = vec![plain(value - 20_000_000 - 200_000, operator.hash)];
+        let raw = hex(&bincode::serialize(&d.build()).unwrap());
+        net.nodes[i % 3].try_rpc("sendrawtransaction", json!([raw])).unwrap();
+        drafts.push(d);
+    }
+    net.wait("every deposit on every node", |n| n.pool().len() == USERS as usize);
+    println!("  {USERS} deposits on every node after {} ms", t.elapsed().as_millis());
+    let t = Instant::now();
+    assert_eq!(net.mine(1, &operator), USERS as usize);
+    println!("  mined and followed in {} ms", t.elapsed().as_millis());
+
+    let mut tree = rollup_genesis(&h, 30, operator.hash, root_of(9)).unwrap();
+    let list: Vec<Opening> = (0..USERS as usize).map(|i| Opening {
+        index: i as u32 + 1, amount: 20_000_000, owner: owners[i].hash,
+        auth_root: if i == 0 { signer.root() } else { root_of(7) },
+    }).collect();
+    let sent: Vec<Transfer> = (0..SENT).map(|n| Transfer { sender_id: 1, recipient_id: 2 + n, amount: 10_000, fee: 100, nonce: n }).collect();
+    let (coin, value) = net.coin(&operator);
+    let rest = vec![plain(value + 100 * SENT as u64 - 2 * FEE, operator.hash)];
+    let p = payouts(&rest);
+    let t = Instant::now();
+    let segs = vec![
+        prove_openings(&mut tree, &h, &list, &p),
+        prove_transfers(&mut tree, &h, &sent.iter().map(|t| (&signer, *t)).collect::<Vec<_>>(), &p),
+    ];
+    println!("  {USERS} openings and {SENT} transfers proven in {:.1} s", t.elapsed().as_secs_f64());
+    let shown: Vec<(&Draft, OutPoint)> = drafts.iter().map(|d| (d, op(&d.build(), 0))).collect();
+    let mut b = batch(&net.shadow, &shown, segs, None, rest);
+    b.inputs.push((coin, Some(operator.clone())));
+    net.send(0, &b.build(), "the batch");
+    let t = Instant::now();
+    assert_eq!(net.mine(2, &operator), 1);
+    println!("  mined and followed in {} ms", t.elapsed().as_millis());
+
+    let mut last = force(&mut dummy, &tree, 1, &owners[0]);
+    let (coin, value) = net.coin(&operator);
+    // The owner has to sign, so give the first user a coin.
+    let mut tx = Transaction { inputs: vec![], outputs: vec![plain(value - FEE, owners[0].hash)], witnesses: vec![] };
+    tx.inputs.push(quantum_btc::transaction::TxIn { previous_output_hash: coin.tx_hash, vout: coin.vout });
+    let sig = quantum_btc::crypto::ml_dsa::sign_message(&tx.calculate_id(), &operator.secret);
+    tx.witnesses.push(quantum_btc::transaction::TxWitness { signature: sig, public_key: operator.public.clone() });
+    net.send(0, &tx, "a coin for the first user");
+    net.mine(0, &operator);
+    net.coins.push((owners[0].hash, op(&tx, 0), value - FEE, 0));
+    net.fund(&mut last, &owners[0]);
+    net.send(1, &last.build(), "forced exit");
+    net.mine(1, &operator);
+    while net.shadow.meta().frozen_at.is_none() { net.mine(0, &operator); }
+    let all: Vec<u32> = (1..=USERS).collect();
+    let t = Instant::now();
+    let (records, log, proof) = prove_exits(&tree, &all);
+    println!("  {USERS} exits proven in {:.1} s", t.elapsed().as_secs_f64());
+    let total: u64 = records.iter().map(|r| r.balance).sum();
+    let mut rest: Vec<TxOut> = records.iter().map(|r| plain(r.balance, r.owner)).collect();
+    let (coin, value) = net.coin(&operator);
+    rest.push(plain(value - FEE, operator.hash));
+    let exodus = Exodus { root: digest_to_bytes(&tree.root()), records, proof };
+    let d = Draft {
+        inputs: vec![(net.shadow.meta().pool.clone(), None), (coin, Some(operator.clone()))],
+        first: First::Pool { value: net.shadow.pool_value() - total, root: exodus.root, batch_no: net.shadow.meta().batch_no, frozen: true },
+        rest,
+        envelope: envelope(Kind::Exodus, log as u8, exodus.to_payload()),
+    };
+    net.send(2, &d.build(), "everyone leaves at once");
+    assert_eq!(net.mine(0, &operator), 1);
+    assert_eq!(net.shadow.pool_value(), 0);
+}
+
+/// Node 2 skips every proof check and passes on what it gets.
+fn hostile(net: &mut Net) {
+    let h = Hasher::new();
+    let operator = key(1);
+    let mut dummy = Chain::new();
+    for i in 0..8 { net.mine(i % 3, &operator); }
+    let mut g = genesis(&mut dummy, &operator);
+    net.fund(&mut g, &operator);
+    net.send(1, &g.build(), "genesis");
+    net.mine(1, &operator);
+    let mut a = deposit(&mut dummy, &operator, Destination::Existing { index: 0 }, 1_000_000_000, net.shadow.height + 200);
+    net.fund(&mut a, &operator);
+    let ta = a.build();
+    net.send(0, &ta, "deposit");
+    net.mine(0, &operator);
+
+    // A batch that credits the deposit, made to claim a pool of the same size and
+    // another state, with a proof that does not go with it.
+    let mut tree = rollup_genesis(&h, 30, operator.hash, root_of(9)).unwrap();
+    let (coin, value) = net.coin(&operator);
+    let rest = vec![plain(value - FEE, operator.hash)];
+    let seg = prove_deposits(&mut tree, &h, &[(0, 1_000_000_000)], &payouts(&rest));
+    let mut good = batch(&net.shadow, &[(&a, op(&ta, 0))], vec![seg], None, rest);
+    good.inputs.push((coin, Some(operator.clone())));
+    let mut thief = tree.account(0);
+    thief.l1_owner_pkh = [0x66; 32];
+    let mut false_tree = StateTree::new(&h, 30);
+    false_tree.set(&h, 0, thief);
+    let mut bad = good.clone();
+    let mut payload = quantum_btc::l2::proof::Batch::from_payload(&good.envelope.payload).unwrap();
+    payload.segments[0].new_root = false_tree.root();
+    bad.envelope.payload = payload.to_payload();
+    let First::Pool { root, .. } = &mut bad.first else { unreachable!() };
+    *root = digest_to_bytes(&false_tree.root());
+    let bad = bad.build();
+    net.refused(0, &bad, "does not verify");
+
+    let restart = |net: &mut Net| {
+        net.nodes[2].stop(false);
+        // A new identity, as an attacker would take after a ban.
+        let _ = std::fs::remove_file(format!("{}/data/vault/network_identity.bin", net.nodes[2].dir));
+        net.nodes[2].hostile = true;
+        net.nodes[2].start(&[]);
+        net.connect();
+    };
+    let log = |net: &Net, i: usize| std::fs::read_to_string(format!("{}/out.log", net.nodes[i].dir)).unwrap();
+    let count = |net: &Net, what: &str| (0..2).map(|i| log(net, i).matches(what).count()).collect::<Vec<_>>();
+
+    println!("  the hostile node relays a batch that gives the pool to a stranger");
+    restart(net);
+    let raw = hex(&bincode::serialize(&bad).unwrap());
+    net.nodes[2].try_rpc("sendrawtransaction", json!([raw])).unwrap();
+    std::thread::sleep(Duration::from_secs(8));
+    println!("  proof refused {:?}, peer banned {:?}", count(net, "L2: proof does not verify"), count(net, "Peer banned"));
+    assert!(net.nodes[..2].iter().all(|n| n.pool().is_empty()));
+    assert!(count(net, "Peer banned").iter().sum::<usize>() >= 1);
+
+    println!("  it comes back and mines the batch into a block");
+    restart(net);
+    net.nodes[2].try_rpc("sendrawtransaction", json!([raw])).unwrap();
+    let b = net.block(2, &operator, |_| true);
+    assert_eq!(b.transactions.len(), 2);
+    net.submit(2, &b).unwrap();
+    assert_eq!(net.nodes[2].tip(), hex(&b.calculate_hash()), "the hostile node believes its own block");
+    std::thread::sleep(Duration::from_secs(8));
+    let tip = hex(&net.last.as_ref().unwrap().calculate_hash());
+    for i in 0..2 {
+        assert_eq!(net.nodes[i].tip(), tip, "node {i} left the honest chain");
+        net.matches(&net.nodes[i]);
+    }
+    println!("  honest nodes stay where they were; blocks refused {:?}", count(net, "proof does not verify"));
+    net.refused(0, &bad, "does not verify");
+
+    println!("  the honest nodes go on without it");
+    net.nodes[2].stop(true);
+    net.send(1, &good.build(), "the real batch");
+    assert_eq!(net.mine(0, &operator), 1);
+    net.mine(1, &operator);
+
+    println!("  the hostile node, honest again, reads the chain and follows");
+    let _ = std::fs::remove_file(format!("{}/data/vault/network_identity.bin", net.nodes[2].dir));
+    net.nodes[2].hostile = false;
+    net.nodes[2].start(&[]);
+    net.connect();
+    net.mine(0, &operator);
 }
